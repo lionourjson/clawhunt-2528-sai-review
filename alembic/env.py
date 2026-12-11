@@ -4,6 +4,9 @@ from sqlalchemy import engine_from_config, pool
 from app.modules.sai.models import Base
 
 config = context.config
+database_url = __import__("os").environ.get("DATABASE_URL")
+if database_url:
+    config.set_main_option("sqlalchemy.url", database_url)
 if config.config_file_name:
     fileConfig(config.config_file_name)
 target_metadata = Base.metadata

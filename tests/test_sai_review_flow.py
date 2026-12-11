@@ -6,8 +6,10 @@ import time
 import uuid
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import sessionmaker
 
 from app.main import create_app
@@ -17,8 +19,16 @@ from app.modules.sai.review_client import submit_for_review
 from app.modules.sai.stubs.review_queue_stub import ReviewQueueStub
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://postgres@127.0.0.1:5432/clawhunt_2528_test")
+alembic_config = Config("alembic.ini")
+alembic_config.set_main_option("sqlalchemy.url", DATABASE_URL)
+command.upgrade(alembic_config, "head")
 engine = create_engine(DATABASE_URL)
 Session = sessionmaker(engine, expire_on_commit=False)
+
+required_tables = {"sai_tasks", "sai_review_callback_logs"}
+missing_tables = required_tables - set(inspect(engine).get_table_names())
+if missing_tables:
+    raise RuntimeError(f"Alembic migration did not create required tables: {sorted(missing_tables)}")
 
 @pytest.fixture(autouse=True)
 def clean_database():

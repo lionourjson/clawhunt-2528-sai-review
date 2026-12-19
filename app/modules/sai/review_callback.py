@@ -5,11 +5,13 @@ import os
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .callers import export_task_result, writeback_crm_result
+from .db import create_session_factory
 from .models import ReviewCallbackLog, SaiTask
 
 router = APIRouter()
@@ -17,14 +19,21 @@ DECISIONS = {"approved": "approved", "rejected": "rejected", "returned_for_edit"
 
 
 def get_session(request: Request):
-    with request.app.state.session_factory() as db:
+    session_factory = getattr(request.app.state, "session_factory", None)
+    if session_factory is None:
+        session_factory = create_session_factory()
+        request.app.state.session_factory = session_factory
+    with session_factory() as db:
         yield db
 
 
 @router.post("/api/sai/review-callbacks")
-async def receive_callback(request: Request, db: Session = Depends(get_session),
-                           x_sai_timestamp: str | None = Header(default=None),
-                           x_sai_signature: str | None = Header(default=None)):
+async def receive_callback(
+    request: Request,
+    db: Session = Depends(get_session),
+    x_sai_timestamp: str | None = Header(default=None),
+    x_sai_signature: str | None = Header(default=None),
+):
     secret = os.getenv("SAI_REVIEW_WEBHOOK_SECRET", "")
     raw = await request.body()
     try:
@@ -51,8 +60,16 @@ async def receive_callback(request: Request, db: Session = Depends(get_session),
         return {"status": "duplicate", "decision": task.status}
     try:
         with db.begin_nested():
-            db.add(ReviewCallbackLog(callback_id=callback_id, task_id=task_id,
-                decision=decision, org_id=task.org_id, site_id=task.site_id, created_by=task.created_by))
+            db.add(
+                ReviewCallbackLog(
+                    callback_id=callback_id,
+                    task_id=task_id,
+                    decision=decision,
+                    org_id=task.org_id,
+                    site_id=task.site_id,
+                    created_by=task.created_by,
+                )
+            )
             task.status = decision
             task.decision = decision
             db.flush()
@@ -60,3 +77,34 @@ async def receive_callback(request: Request, db: Session = Depends(get_session),
         return {"status": "duplicate", "decision": task.status}
     db.commit()
     return {"status": task.status}
+
+
+@router.post("/api/sai/tasks/{task_id}/writeback")
+def trigger_writeback(
+    task_id: uuid.UUID,
+    request: Request,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_session),
+):
+    return writeback_crm_result(
+        db,
+        task_id,
+        crm_stub=request.app.state.crm_writeback_stub,
+        payload=payload,
+    )
+
+
+@router.post("/api/sai/tasks/{task_id}/export")
+def trigger_export(
+    task_id: uuid.UUID,
+    request: Request,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_session),
+):
+    fmt = str(payload.get("format", "xlsx"))
+    return export_task_result(
+        db,
+        task_id,
+        export_stub=request.app.state.result_export_stub,
+        fmt=fmt,
+    )
